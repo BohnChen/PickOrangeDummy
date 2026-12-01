@@ -61,8 +61,10 @@ static const int16_t  THR_US_PER_PCT = 5;
 static const int16_t  STEER_MAX_US   = 400;
 
 // 舵机脉宽范围（9G micro servo）
+// 实测（2026-12-01）：2500us 会堵转（嗡嗡声，内部机械止点），
+// 上限收到 2350us；下限 500us 实测可正常到左极端。
 static const uint16_t SERVO_MIN_US = 500;
-static const uint16_t SERVO_MAX_US = 2500;
+static const uint16_t SERVO_MAX_US = 2350;
 
 // 超声
 static const uint32_t SONAR_PERIOD_MS  = 200;   // 触发周期
