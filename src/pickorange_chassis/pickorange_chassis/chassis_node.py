@@ -32,6 +32,7 @@
 from __future__ import annotations
 
 import math
+import re
 import threading
 import time
 
@@ -251,13 +252,16 @@ class ChassisNode(Node):
             except RpcError as exc:
                 self.get_logger().warn(f"rpc: {exc}", throttle_duration_sec=2.0)
                 self._sending = False
+            except Exception as exc:            # 解析/发布异常不能杀死心跳线程
+                self.get_logger().error(
+                    f"heartbeat: {exc}", throttle_duration_sec=5.0)
 
             time.sleep(period)
 
     @staticmethod
     def _kv(text: str) -> dict:
         out = {}
-        for part in str(text).split():
+        for part in re.split(r"[\s,]+", str(text)):   # 固件输出空格/逗号分隔都要兼容
             if "=" in part:
                 k, _, v = part.partition("=")
                 out[k] = v
