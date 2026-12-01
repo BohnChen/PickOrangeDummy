@@ -378,13 +378,15 @@ static void scanTick(uint32_t nowMs) {
 }
 
 // ---------------- 侧向避障转弯 ----------------
-// 每次超声读数后按当前舵机角分桶：≤82° 算左侧，≥98° 算右侧，中间给前向刹车。
+// 每次超声读数后按当前舵机角分桶。实测（2026-12-01）舵机角与车体的关系：
+//   **0° = 右，90° = 前方，180° = 左**（与早期假设相反，Q24 已解）
+// 因此 ≤82° 归右侧、≥98° 归左侧，中间给前向刹车。
 static void sideBucketUpdate(uint32_t nowMs) {
   if (!g_sonarValid) return;
   if (g_servoAngle <= 82) {
-    g_sideLMm = g_sonarMm; g_sideLMs = nowMs;
-  } else if (g_servoAngle >= 98) {
     g_sideRMm = g_sonarMm; g_sideRMs = nowMs;
+  } else if (g_servoAngle >= 98) {
+    g_sideLMm = g_sonarMm; g_sideLMs = nowMs;
   }
 }
 
@@ -415,6 +417,7 @@ static void avoidTick(uint32_t nowMs) {
   }
 
   // 空闲判定：哪侧更近且进入触发带 → 往反方向转
+  // （实测 0°=右：右侧障碍应左转、左侧障碍应右转）
   if (l != 0 && l < g_avoidEnterMm && (r == 0 || l < r)) {
     g_avoidSteer = g_avoidSteerPct;       // 左近 → 右转（+ = 右，2026-10-31 实测）
   } else if (r != 0 && r < g_avoidEnterMm && (l == 0 || r < l)) {
