@@ -116,15 +116,23 @@ sudo usermod -aG arduino-router $USER
 
 ```bash
 ./scripts/flash_chassis.sh                    # 底盘控制固件（chassis_v2_atomic，默认）
+./scripts/flash_chassis.sh chassis_v3_sonar   # 超声波版底盘固件
 ./scripts/flash_chassis.sh chassis_neutral    # 中位待机固件（安全态）
 ```
 
 脚本做的事：编译 → **`reset halt`** → 用 OpenOCD 把 sketch 写入 `0x08100000`
-→ 校验 → `SYSRESETREQ` 复位 → 等 MCU 的 USB（`1209:ca01`）重新枚举。
+→ 校验 → **loader 校验/补写**（`0x08000000`，见
+`docs/chassis_loader_flash_incident.md`，新板子出厂 loader 不兼容必须补写）
+→ 官方复位序列（`resume` + `mww 0x40036400 0xCAFFEEEE` + AIRCR）
+→ 等 MCU 的 USB（`1209:ca01`）重新枚举。
 
 `reset halt` 和严格判定是 2026-10-31 加的：只 `halt` 时 flash 算法可能超时，
 会写出半截镜像并静默报成功（表现为红灯 3 短闪）。
 细节见 `docs/chassis_loader_red_led_incident.md`。
+
+⚠️ **如果写入校验都过但 USB 不枚举**：先怀疑 loader/sketch 版本不匹配
+（新板子出厂 loader 太旧），看 `docs/chassis_loader_flash_incident.md`；
+脚本已自动补写 loader，单独手动烧录时别漏。
 
 ---
 
@@ -178,4 +186,43 @@ sudo usermod -aG arduino-router $USER
 4. 安全含义：档位信号异常（浮空、越界）可能被解释成**前进**，
    所以「MCU 死了 = 车会停」这个假设不成立，必须保留物理急停。
    详见 `docs/chassis_estop.md`。
+
+---
+
+## 9. 轮速反馈与侧向避障转弯（v3.1，2026-12-01）
+
+### 9.1 轮速反馈接线
+
+四根轮毂电机速度反馈信号线 → MCU 数字脚（**接线前必须测电平 ≤3.3V**）：
+
+| 引脚 | 约定轮位 | 说明 |
+|---|---|---|
+| `D2` | 左前 | 实测映射为准（架空转单轮看哪个计数变） |
+| `D4` | 右前 | 同上 |
+| `D7` | 左后 | 同上 |
+| `D8` | 右后 | 同上 |
+
+固件每 200ms 折算脉冲频率（Hz），RPC `wheel_speeds` 返回
+`lf=..,rf=..,lr=..,rr=..`。**注意**：信号若是 5V/12V 必须分压，
+否则损坏 MCU。
+
+### 9.2 侧向避障转弯（RPC `sonar_avoid`）
+
+默认**关闭**，由 Linux 侧统一开启：
+
+- 生效条件：慢速前进（`0 < thr ≤ 30%`）且有有效扫描读数；
+  倒车、停车、快速时自动退出
+- 舵机角分桶：`≤82°` 左 / `≥98°` 右 / 中间归前向刹车
+- 任一侧 `mm < enter(350)` 且比另一侧近 → 输出固定反向转向
+  （默认 ±40%，`+`=右）；退出带回差 `> exit(450)`
+- **优先级**：前向自动刹车（sonar guard）高于转弯；`hardStop` 即退出避障
+
+```python
+Bridge.call("sonar_avoid", 1, 350, 450, 40)   # 开：进入 350mm / 退出 450mm / 转向 40%
+Bridge.call("sonar_info")                      # avoid=1 enter=.. exit=.. steer=.. L=.. R=..
+```
+
+> 方向约定：`0°` = 左、`90°` = 前方、`180°` = 右（Q24 待实测确认；
+> 若实测相反，改 `sideBucketUpdate` 的桶边界即可）。
+
 

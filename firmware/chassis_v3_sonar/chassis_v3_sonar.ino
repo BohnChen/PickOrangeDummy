@@ -2,25 +2,31 @@
 #include <Arduino_RouterBridge.h>
 #include <zephyr/drivers/pwm.h>
 
-/* 底盘控制固件 v3 —— v2 + 前向超声波补盲 + 9G 舵机
+/* 底盘控制固件 v3.1 —— v3 + 四轮轮速反馈 + 慢速侧向避障转弯
  *
- * 相对 v2 只加了「传感器头」，底盘逻辑一行没动：
- *   底盘 3 路 50Hz PWM：D3 油门 / D5 转向 / D6 档位   （与 v2 完全一致）
+ * v3 基线（相对 v2 只加了「传感器头」，底盘逻辑一行没动）：
+ *   底盘 3 路 50Hz PWM：D3 油门 / D5 转向 / D6 档位
  *   舵机 1 路 50Hz PWM：D9   （9G micro servo，500–2500us ↔ 0–180°）
  *   HC-SR04：Trig=D10, Echo=D11
  *
+ * v3.1 新增：
+ *   1. 轮速反馈：D2/D4/D7/D8 四路脉冲计数（中断），每 200ms 折算 Hz，
+ *      RPC `wheel_speeds` 上报 lf/rf/lr/rr。轮子↔引脚映射先按接线约定，
+ *      以架空实测为准（哪个轮转哪个数变，就是哪个）。
+ *   2. 侧向避障转弯（RPC `sonar_avoid` 开关，默认关）：
+ *      慢速前进（0<thr≤30%）时，扫描读数按舵机角分桶（≤82°左 / ≥98°右）；
+ *      任一侧 < enter_mm 且比另一侧更近 → 输出固定反方向转向（默认 ±40%），
+ *      退出带回差（> exit_mm）。前向刹车（sonar guard）优先级更高。
+ *
  * 电平说明（重要）：
  *   HC-SR04 由 +3V3 供电，Echo 输出不会超过 3.3V，因此**不需要分压**。
- *   若改成 5V 供电，D11(PB15) 虽属"多数 5V 容忍"的数字脚，但请自行确认。
+ *   轮速信号线在接线前必须确认电平 ≤3.3V（5V/12V 需分压），
+ *   否则会损坏 MCU 引脚。
  *
  * 为什么不用 pulseIn()：
  *   pulseIn 会阻塞最多 1s，会把 50Hz PWM 帧拉长到失控。
  *   这里用手写的有界轮询（≤12ms），只在「发完一帧之后的空闲窗口」里做，
  *   12ms × 171.5 m/s ÷ 2 ≈ 2.06m 的有效量程，足够补 0.2–2m 的盲区。
- *
- * 扫描策略（由 Linux 侧决定）：
- *   巡航时 sonar_park(90) 锁定正前方，10Hz 测距；
- *   停车后再 sonar_scan_start 扫 ±90°。
  */
 
 // ---------------- 引脚 ----------------
@@ -30,6 +36,12 @@ static const int PIN_GEAR  = D6;
 static const int PIN_SERVO = D9;
 static const int PIN_TRIG  = D10;
 static const int PIN_ECHO  = D11;
+
+// 轮速反馈（4 轮霍尔/脉冲信号线）
+static const int PIN_WH_LF = D2;   // 左前（映射以架空实测为准）
+static const int PIN_WH_RF = D4;   // 右前
+static const int PIN_WH_LR = D7;   // 左后
+static const int PIN_WH_RR = D8;   // 右后
 
 // ---------------- 常量 ----------------
 static const uint16_t US_MIN  = 1000;
@@ -92,6 +104,23 @@ static uint16_t g_sonarMm = 0;
 static bool     g_sonarValid = false;
 static uint16_t g_sonarRiseUs  = 0;     // 0 = 回波从未拉高
 static uint16_t g_sonarWidthUs = 0;     // 回波宽度
+
+// ---------------- 轮速反馈状态 ----------------
+static volatile uint32_t g_whCnt[4] = {0, 0, 0, 0};   // 中断累加
+static uint32_t g_whLast[4] = {0, 0, 0, 0};
+static int32_t  g_whHz[4]   = {0, 0, 0, 0};           // 最近一次折算
+static uint32_t g_whSampleMs = 0;
+static const uint32_t WH_SAMPLE_MS = 200;
+
+// ---------------- 侧向避障转弯状态 ----------------
+static bool     g_avoidOn    = false;     // 默认关，Linux 侧统一开
+static uint16_t g_avoidEnterMm = 350;
+static uint16_t g_avoidExitMm  = 450;
+static int16_t  g_avoidSteerPct = 40;
+static int16_t  g_avoidSteer  = 0;        // 当前生效的避障转向（0=无）
+static uint16_t g_sideLMm = 0, g_sideRMm = 0;   // 0 = 无读数
+static uint32_t g_sideLMs = 0, g_sideRMs = 0;   // 上次刷新时间
+static const uint32_t SIDE_STALE_MS = 1500;     // 读数保鲜期
 
 static uint32_t nextFrameUs = 0;
 
@@ -169,6 +198,36 @@ static void sonarMeasureOnce() {
   }
 }
 
+// ---------------- 轮速反馈 ----------------
+static void isrWhLf() { g_whCnt[0]++; }
+static void isrWhRf() { g_whCnt[1]++; }
+static void isrWhLr() { g_whCnt[2]++; }
+static void isrWhRr() { g_whCnt[3]++; }
+
+static void wheelSpeedInit() {
+  pinMode(PIN_WH_LF, INPUT_PULLUP);
+  pinMode(PIN_WH_RF, INPUT_PULLUP);
+  pinMode(PIN_WH_LR, INPUT_PULLUP);
+  pinMode(PIN_WH_RR, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(PIN_WH_LF), isrWhLf, RISING);
+  attachInterrupt(digitalPinToInterrupt(PIN_WH_RF), isrWhRf, RISING);
+  attachInterrupt(digitalPinToInterrupt(PIN_WH_LR), isrWhLr, RISING);
+  attachInterrupt(digitalPinToInterrupt(PIN_WH_RR), isrWhRr, RISING);
+  g_whSampleMs = millis();
+}
+
+static void wheelSpeedTick(uint32_t nowMs) {
+  if ((int32_t)(nowMs - g_whSampleMs) < (int32_t)WH_SAMPLE_MS) return;
+  uint32_t el = nowMs - g_whSampleMs;
+  g_whSampleMs = nowMs;
+  for (int i = 0; i < 4; i++) {
+    uint32_t c = g_whCnt[i];
+    uint32_t d = c - g_whLast[i];
+    g_whLast[i] = c;
+    g_whHz[i] = (int32_t)((uint64_t)d * 1000u / el);   // 脉冲/秒
+  }
+}
+
 // ---------------- 停车 ----------------
 static void hardStop();   // 前向声明
 
@@ -190,6 +249,7 @@ static void sonarGuardTick() {
 static void hardStop() {
   g_leased = false; g_tgtThr = 0; g_tgtSteer = 0;
   g_outThr = 0; g_outSteer = 0; g_dir = 0;
+  g_avoidSteer = 0;                       // 停车即退出避障转向
 }
 static void renewLease(int thr, int steer) {
   g_tgtThr = clampPct(thr); g_tgtSteer = clampPct(steer);
@@ -202,6 +262,9 @@ static void updateOutputs(uint32_t nowMs) {
 
   int16_t tgtThr   = g_leased ? g_tgtThr   : 0;
   int16_t tgtSteer = g_leased ? g_tgtSteer : 0;
+
+  // 侧向避障转弯覆盖指令转向（只在前进且避障生效时，由 avoidTick 置位）
+  if (g_avoidSteer != 0 && g_dir == 1) tgtSteer = g_avoidSteer;
 
   if (tgtThr   > -DEADBAND_PCT && tgtThr   < DEADBAND_PCT) tgtThr   = 0;
   if (tgtSteer > -DEADBAND_PCT && tgtSteer < DEADBAND_PCT) tgtSteer = 0;
@@ -314,6 +377,51 @@ static void scanTick(uint32_t nowMs) {
   servoWrite(a);
 }
 
+// ---------------- 侧向避障转弯 ----------------
+// 每次超声读数后按当前舵机角分桶：≤82° 算左侧，≥98° 算右侧，中间给前向刹车。
+static void sideBucketUpdate(uint32_t nowMs) {
+  if (!g_sonarValid) return;
+  if (g_servoAngle <= 82) {
+    g_sideLMm = g_sonarMm; g_sideLMs = nowMs;
+  } else if (g_servoAngle >= 98) {
+    g_sideRMm = g_sonarMm; g_sideRMs = nowMs;
+  }
+}
+
+static uint16_t sideFresh(uint16_t mm, uint32_t ts, uint32_t nowMs) {
+  if (mm == 0) return 0;
+  if ((uint32_t)(nowMs - ts) > SIDE_STALE_MS) return 0;
+  return mm;
+}
+
+static void avoidTick(uint32_t nowMs) {
+  if (!g_avoidOn) { g_avoidSteer = 0; return; }
+  // 只在慢速前进时生效（倒车、停车、快速都不介入）
+  if (!g_leased || g_dir != 1) { g_avoidSteer = 0; return; }
+  if (g_outThr <= 0 || g_outThr > 30) { g_avoidSteer = 0; return; }
+
+  uint16_t l = sideFresh(g_sideLMm, g_sideLMs, nowMs);
+  uint16_t r = sideFresh(g_sideRMm, g_sideRMs, nowMs);
+
+  if (g_avoidSteer > 0) {                 // 正在右转躲左侧
+    if (l != 0 && l >= g_avoidExitMm) g_avoidSteer = 0;   // 已离开，恢复
+    else g_avoidSteer = g_avoidSteerPct;  // 继续右转
+    return;
+  }
+  if (g_avoidSteer < 0) {                 // 正在左转躲右侧
+    if (r != 0 && r >= g_avoidExitMm) g_avoidSteer = 0;
+    else g_avoidSteer = -g_avoidSteerPct;
+    return;
+  }
+
+  // 空闲判定：哪侧更近且进入触发带 → 往反方向转
+  if (l != 0 && l < g_avoidEnterMm && (r == 0 || l < r)) {
+    g_avoidSteer = g_avoidSteerPct;       // 左近 → 右转（+ = 右，2026-10-31 实测）
+  } else if (r != 0 && r < g_avoidEnterMm && (l == 0 || r < l)) {
+    g_avoidSteer = -g_avoidSteerPct;      // 右近 → 左转
+  }
+}
+
 // ---------------- RPC：底盘 ----------------
 static bool rpc_drive(int thr, int steer) {
   if (g_latched) return false;
@@ -379,12 +487,30 @@ static bool rpc_sonar_guard(int on, int base_mm, int thr_per_pct) {
   if (thr_per_pct >= 0) g_sonarThrPerPct = (uint16_t)thr_per_pct;
   return true;
 }
+static bool rpc_sonar_avoid(int on, int enter_mm, int exit_mm, int steer_pct) {
+  g_avoidOn = (on != 0);
+  if (enter_mm > 0)  g_avoidEnterMm = (uint16_t)enter_mm;
+  if (exit_mm > enter_mm) g_avoidExitMm = (uint16_t)exit_mm;
+  if (steer_pct > 0 && steer_pct <= 100) g_avoidSteerPct = (int16_t)steer_pct;
+  if (!g_avoidOn) g_avoidSteer = 0;
+  return true;
+}
+static String rpc_wheel_speeds() {
+  char buf[80];
+  snprintf(buf, sizeof(buf), "lf=%ld,rf=%ld,lr=%ld,rr=%ld",
+           (long)g_whHz[0], (long)g_whHz[1],
+           (long)g_whHz[2], (long)g_whHz[3]);
+  return String(buf);
+}
 static String rpc_sonar_info() {
-  char buf[120];
-  snprintf(buf, sizeof(buf), "auto=%d guard=%d base=%u k=%u limit=%u stops=%lu",
+  char buf[160];
+  snprintf(buf, sizeof(buf),
+           "auto=%d guard=%d base=%u k=%u limit=%u stops=%lu avoid=%d enter=%u exit=%u steer=%d L=%u R=%u",
            g_autoScan ? 1 : 0, g_sonarGuard ? 1 : 0,
            (unsigned)g_sonarGuardBaseMm, (unsigned)g_sonarThrPerPct,
-           (unsigned)sonarGuardMm(), (unsigned long)g_sonarStops);
+           (unsigned)sonarGuardMm(), (unsigned long)g_sonarStops,
+           g_avoidOn ? 1 : 0, (unsigned)g_avoidEnterMm, (unsigned)g_avoidExitMm,
+           (int)g_avoidSteerPct, (unsigned)g_sideLMm, (unsigned)g_sideRMm);
   return String(buf);
 }
 
@@ -417,6 +543,7 @@ void setup() {
   hardStop();
   servoInit();
   servoWrite(90);                 // 传感器头先回正前方
+  wheelSpeedInit();
   nextFrameUs = micros();
 
   // Bridge.begin() 会阻塞等 Linux，期间先发 300ms 中位帧，让底盘最后看到「停」
@@ -443,10 +570,13 @@ void setup() {
   Bridge.provide("sonar_raw",        rpc_sonar_raw);
   Bridge.provide("sonar_auto",       rpc_sonar_auto);
   Bridge.provide("sonar_guard",      rpc_sonar_guard);
+  Bridge.provide("sonar_avoid",      rpc_sonar_avoid);
   Bridge.provide("sonar_info",       rpc_sonar_info);
 
+  Bridge.provide("wheel_speeds",     rpc_wheel_speeds);
+
   Monitor.begin(115200);
-  Monitor.print("CHASSIS_V3_SONAR_READY lease=300ms trig=D10 echo=D11 servo_hw=");
+  Monitor.print("CHASSIS_V3_1_READY lease=300ms trig=D10 echo=D11 servo_hw=");
   Monitor.println(g_servoHwOk ? 1 : 0);
 }
 
@@ -455,6 +585,9 @@ void loop() {
   updateOutputs(now);
 
   sonarGuardTick();
+  wheelSpeedTick(now);
+  sideBucketUpdate(now);
+  avoidTick(now);
 
   autoScanUpdate();
   scanTick(now);

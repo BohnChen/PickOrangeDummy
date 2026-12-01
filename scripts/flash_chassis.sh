@@ -32,21 +32,32 @@ OCD_CFG="/opt/openocd/openocd_gpiod.cfg"
 ADDR="0x08100000"
 LOG="/tmp/flash_$SKETCH_NAME.log"
 
+# loader 与 sketch 必须配套（2026-12-01 实测：出厂 loader 不认 1.1.0 编译的
+# sketch，表现为写入校验全过但 MCU 的 USB 完全不枚举）。loader 取自已安装
+# core 的 firmwares/ 目录，每次烧录前先校验、不一致才重写。
+LOADER="$HOME/.arduino15/packages/arduino/hardware/zephyr/1.1.0/firmwares/zephyr-arduino_ventuno_q_stm32h5f5xx.bin"
+LOADER_ADDR="0x08000000"
+
 [ -d "$SKETCH" ] || { echo "!! 找不到 sketch 目录：$SKETCH"; exit 1; }
+[ -f "$LOADER" ] || { echo "!! 找不到 loader：$LOADER（先 arduino-cli core install arduino:zephyr@1.1.0）"; exit 1; }
 
 echo "==> 编译 $SKETCH_NAME"
 arduino-cli compile --fqbn "$FQBN" --build-path "$BUILD" "$SKETCH" | tail -3
 
 BIN="$(ls "$BUILD"/*.elf-zsk.bin | head -1)"
 SIZE="$(stat -c%s "$BIN")"
-echo "==> 写入 $BIN ($SIZE 字节) -> $ADDR"
+echo "==> 写入 $BIN ($SIZE 字节) -> $ADDR（loader 自动校验/补写）"
 
 "$OCD" -f "$OCD_CFG" \
   -c "stm32h5x.cpu configure -event reset-start {}" \
   -c "init" -c "reset halt" \
   -c "flash write_image erase $BIN $ADDR bin" \
   -c "verify_image $BIN $ADDR bin" \
-  -c "mww 0xE000ED0C 0x05FA0004" \
+  -c "if {[catch {flash verify_image $LOADER $LOADER_ADDR bin}] != 0} {flash write_image erase $LOADER $LOADER_ADDR bin}" \
+  -c "if {[catch {flash verify_image $LOADER $LOADER_ADDR bin}] != 0} {shutdown error}" \
+  -c "reset halt" -c "resume" -c "sleep 100" \
+  -c "mww 0x40036400 0xCAFFEEEE" \
+  -c "mww 0xE000EDF0 0xA05F0000" \
   -c "shutdown" >"$LOG" 2>&1 || true
 
 # --- 严格判定：必须真的写了、并且校验通过 ---
