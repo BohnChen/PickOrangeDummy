@@ -212,13 +212,15 @@ sudo usermod -aG arduino-router $USER
 
 - 生效条件：慢速前进（`0 < thr ≤ 30%`）且有有效扫描读数；
   倒车、停车、快速时自动退出
-- 舵机角分桶：`≤82°` 左 / `≥98°` 右 / 中间归前向刹车
-- 任一侧 `mm < enter(350)` 且比另一侧近 → 输出固定反向转向
-  （默认 ±40%，`+`=右）；退出带回差 `> exit(450)`
+- 舵机角分桶：`≤82°` 右 / `≥98°` 左 / 中间归前向刹车
+- 任一侧 `mm < enter(400)` 且比另一侧近 → 输出固定反向转向
+  （默认 ±40%，`+`=右）；退出带回差 `> exit(500)`
 - **优先级**：前向自动刹车（sonar guard）高于转弯；`hardStop` 即退出避障
+- 自动扫描为**匀速来回扫**（1°/30ms ≈ 33°/s），手动 `sonar_scan_start`
+  保留步进+驻留诊断模式
 
 ```python
-Bridge.call("sonar_avoid", 1, 350, 450, 40)   # 开：进入 350mm / 退出 450mm / 转向 40%
+Bridge.call("sonar_avoid", 1, 400, 500, 40)   # 开：进入 400mm / 退出 500mm / 转向 40%
 Bridge.call("sonar_info")                      # avoid=1 enter=.. exit=.. steer=.. L=.. R=..
 ```
 

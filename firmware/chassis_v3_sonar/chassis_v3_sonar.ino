@@ -94,6 +94,8 @@ static bool     g_scanning   = false;
 static int16_t  g_scanMin = 0, g_scanMax = 180, g_scanStep = 15;
 static uint16_t g_scanDwellMs = 300;
 static uint32_t g_nextScanMs = 0;
+static int8_t   g_scanDir = 1;                    // 匀速扫描方向
+static const uint32_t SCAN_SMOOTH_MS = 30;        // 自动模式：每 30ms 走 1°，≈33°/s 匀速
 
 static bool     g_autoScan = false;     // 默认关闭自动扫描，等待系统主控启动后再统一起动
 static bool     g_sonarGuard = true;    // 近距自动停车保护
@@ -116,8 +118,8 @@ static const uint32_t WH_SAMPLE_MS = 200;
 
 // ---------------- 侧向避障转弯状态 ----------------
 static bool     g_avoidOn    = false;     // 默认关，Linux 侧统一开
-static uint16_t g_avoidEnterMm = 350;
-static uint16_t g_avoidExitMm  = 450;
+static uint16_t g_avoidEnterMm = 400;     // 2026-12-01 按需求提到 40cm（防撞墙）
+static uint16_t g_avoidExitMm  = 500;
 static int16_t  g_avoidSteerPct = 40;
 static int16_t  g_avoidSteer  = 0;        // 当前生效的避障转向（0=无）
 static uint16_t g_sideLMm = 0, g_sideRMm = 0;   // 0 = 无读数
@@ -373,10 +375,20 @@ static void autoScanUpdate() {
 static void scanTick(uint32_t nowMs) {
   if (!g_scanning) return;
   if ((int32_t)(nowMs - g_nextScanMs) < 0) return;
-  g_nextScanMs = nowMs + g_scanDwellMs;
-  int a = g_servoAngle + g_scanStep;
-  if (a > g_scanMax) a = g_scanMin;   // 来回扫
-  servoWrite(a);
+  if (g_autoScan) {
+    // 自动模式：匀速来回扫（1°/30ms ≈ 33°/s），平滑无顿挫
+    g_nextScanMs = nowMs + SCAN_SMOOTH_MS;
+    int16_t a = g_servoAngle + g_scanDir;
+    if (a >= g_scanMax) { a = g_scanMax; g_scanDir = -1; }
+    else if (a <= g_scanMin) { a = g_scanMin; g_scanDir = 1; }
+    servoWrite(a);
+  } else {
+    // 手动诊断扫描：保持原来的 步进+驻留
+    g_nextScanMs = nowMs + g_scanDwellMs;
+    int a = g_servoAngle + g_scanStep;
+    if (a > g_scanMax) a = g_scanMin;   // 来回扫
+    servoWrite(a);
+  }
 }
 
 // ---------------- 侧向避障转弯 ----------------
