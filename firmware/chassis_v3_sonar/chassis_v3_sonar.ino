@@ -157,10 +157,15 @@ static inline void waitFrame() {
   if ((int32_t)(micros() - nextFrameUs) > 0) nextFrameUs = micros() + FRAME_US;
 }
 // 注意：舵机走硬件 PWM，不在这里发；发帧只剩 3 路 → 5.1ms，留给超声的窗口更大
+// 2026-12-01：发帧进临界区（关中断）。轮速线噪声中断会拉宽脉冲，
+// 实测导致油门误动（车轮偶发自转）与转向震荡。帧最长 ~6.2ms，
+// 对 ≤200Hz 的轮速信号最多丢 1 个边沿，可接受。
 static void sendFrame(uint16_t thrUs, uint16_t steerUs, uint16_t gearUs) {
+  noInterrupts();
   pulse(PIN_THR,   thrUs);   delayMicroseconds(GAP_US);
   pulse(PIN_STEER, steerUs); delayMicroseconds(GAP_US);
   pulse(PIN_GEAR,  gearUs);
+  interrupts();
 }
 
 // ---------------- 超声测距（有界阻塞，只在空闲窗口用）----------------
@@ -203,10 +208,40 @@ static void sonarMeasureOnce() {
 }
 
 // ---------------- 轮速反馈 ----------------
-static void isrWhLf() { g_whCnt[0]++; }
-static void isrWhRf() { g_whCnt[1]++; }
-static void isrWhLr() { g_whCnt[2]++; }
-static void isrWhRr() { g_whCnt[3]++; }
+// 轮速线是长信号线，静止时实测有共模噪声突发（四路同时跳 10-15 个计数），
+// 既污染里程计，又会打断 50Hz 帧让转向舵机抽动。两道对策：
+//   1. ISR 内 2ms 去抖（真实轮速 ≤200Hz，间隔 ≥5ms，噪声多为高频突发）
+//   2. sendFrame 关中断发帧（见下）
+static const uint32_t WHEEL_DEBOUNCE_MS = 2;
+
+static void isrWhLf() {
+  static uint32_t last = 0;
+  uint32_t now = millis();
+  if ((uint32_t)(now - last) < WHEEL_DEBOUNCE_MS) return;
+  last = now;
+  g_whCnt[0]++;
+}
+static void isrWhRf() {
+  static uint32_t last = 0;
+  uint32_t now = millis();
+  if ((uint32_t)(now - last) < WHEEL_DEBOUNCE_MS) return;
+  last = now;
+  g_whCnt[1]++;
+}
+static void isrWhLr() {
+  static uint32_t last = 0;
+  uint32_t now = millis();
+  if ((uint32_t)(now - last) < WHEEL_DEBOUNCE_MS) return;
+  last = now;
+  g_whCnt[2]++;
+}
+static void isrWhRr() {
+  static uint32_t last = 0;
+  uint32_t now = millis();
+  if ((uint32_t)(now - last) < WHEEL_DEBOUNCE_MS) return;
+  last = now;
+  g_whCnt[3]++;
+}
 
 static void wheelSpeedInit() {
   pinMode(PIN_WH_LF, INPUT_PULLUP);
