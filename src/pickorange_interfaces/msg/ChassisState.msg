@@ -25,3 +25,19 @@ uint32 stop_calls            # 显式 stop() 累计次数
 float32 battery_v            # 0.0 = 未接电压采样（需硬件 ADC 分压，见架构 §3.8）
 
 uint32 cmd_seq               # 已接受的指令序号（用于丢弃过期指令）
+
+# ---- v3.1 固件新增（2026-12-01）----
+float32 wheel_lf_hz          # 四轮轮速（霍尔脉冲频率）
+float32 wheel_rf_hz
+float32 wheel_lr_hz
+float32 wheel_rr_hz
+
+float32 sonar_angle_deg      # 传感器头当前角度（0=右 90=前 180=左，实测）
+float32 sonar_range_mm       # 最近一次测距
+bool sonar_valid
+bool sonar_scan_active       # 自动扫描是否在跑
+
+bool avoid_active            # 侧向避障转向是否生效
+float32 avoid_steer_pct      # 生效的避障转向值
+float32 side_l_mm            # 左侧分桶读数（0=无）
+float32 side_r_mm            # 右侧分桶读数（0=无）
