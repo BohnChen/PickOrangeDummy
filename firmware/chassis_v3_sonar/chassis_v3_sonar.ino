@@ -122,7 +122,6 @@ static uint16_t g_avoidEnterMm = 400;     // 2026-12-01 按需求提到 40cm（�
 static uint16_t g_avoidExitMm  = 500;
 static int16_t  g_avoidSteerPct = 40;
 static int16_t  g_avoidSteer  = 0;        // 当前生效的避障转向（0=无）
-static const int16_t AVOID_MIN_THR_PCT = 30;  // 避障时最低油门：主动脱离危险区
 static uint16_t g_sideLMm = 0, g_sideRMm = 0;   // 0 = 无读数
 static uint32_t g_sideLMs = 0, g_sideRMs = 0;   // 上次刷新时间
 static const uint32_t SIDE_STALE_MS = 1500;     // 读数保鲜期
@@ -268,12 +267,9 @@ static void updateOutputs(uint32_t nowMs) {
   int16_t tgtThr   = g_leased ? g_tgtThr   : 0;
   int16_t tgtSteer = g_leased ? g_tgtSteer : 0;
 
-  // 侧向避障转弯覆盖指令转向（只在前进且避障生效时，由 avoidTick 置位）；
-  // 同时给最低速度，让车主动脱离危险区（2026-12-01 需求）
-  if (g_avoidSteer != 0 && g_dir == 1) {
-    tgtSteer = g_avoidSteer;
-    if (tgtThr > 0 && tgtThr < AVOID_MIN_THR_PCT) tgtThr = AVOID_MIN_THR_PCT;
-  }
+  // 侧向避障转弯覆盖指令转向（只在前进且避障生效时，由 avoidTick 置位）。
+  // 2026-12-01 定案：保持指令速度匀速，只提前转向，不做加速。
+  if (g_avoidSteer != 0 && g_dir == 1) tgtSteer = g_avoidSteer;
 
   if (tgtThr   > -DEADBAND_PCT && tgtThr   < DEADBAND_PCT) tgtThr   = 0;
   if (tgtSteer > -DEADBAND_PCT && tgtSteer < DEADBAND_PCT) tgtSteer = 0;
