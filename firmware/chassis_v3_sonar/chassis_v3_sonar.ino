@@ -485,7 +485,12 @@ static bool rpc_sonar_scan_start(int amin, int amax, int step, int dwell_ms) {
 }
 static bool rpc_sonar_scan_stop() { g_scanning = false; return true; }
 
-static bool rpc_sonar_auto(int on) { g_autoScan = (on != 0); g_nextScanMs = millis(); return true; }
+static bool rpc_sonar_auto(int on) {
+  g_autoScan = (on != 0);
+  if (!g_autoScan) { g_scanning = false; }   // 关自动时必须停扫（2026-12-01 修复）
+  g_nextScanMs = millis();
+  return true;
+}
 static bool rpc_sonar_guard(int on, int base_mm, int thr_per_pct) {
   g_sonarGuard = (on != 0);
   if (base_mm > 0)      g_sonarGuardBaseMm = (uint16_t)base_mm;
