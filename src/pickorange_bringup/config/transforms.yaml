@@ -69,13 +69,15 @@ d435i:
     标定脚本 scripts/calib_eye_to_hand.py；标记 docs/calib/aruco_40mm.pdf。
   optical_frame: camera_color_optical_frame
 
-# --- 里程计占位 ---
-# 现在没有编码器，这是一条单位变换。将来接里程计或 VIO 时替换掉它，
-# 下游（MoveIt / RViz / 碰撞检测）一行都不用改。
+# --- 里程计（动态，2026-12-01 起由 chassis_node 发布）---
+# 之前是无编码器时代的单位变换占位；现在 chassis_node 用轮速里程计
+# 发布真实的 odom -> base_footprint（TF + /odom 话题）。
+# dynamic: true 的条目 tf.launch.py 不会发静态变换。
 odom:
   parent: odom
   child: base_footprint
   xyz: [0.0, 0.0, 0.0]
   rpy: [0.0, 0.0, 0.0]
-  accuracy: PLACEHOLDER
-  note: 无里程计，占位。
+  accuracy: DYNAMIC
+  dynamic: true
+  note: 由 chassis_node 里程计发布，勿在此发静态变换。

@@ -3,7 +3,7 @@
 设计要点（见 docs/architecture_v2.md §9.2）：
   - 所有静态变换参数来自 config/transforms.yaml，**不写死在 launch 里**
   - base_link 沿用现有 URDF 的根，MoveIt 配置零改动
-  - odom -> base_footprint 先发单位变换占位
+  - odom -> base_footprint 由 chassis_node 动态发布（transforms.yaml 标 dynamic）
 
 用法：
     ros2 launch pickorange_bringup tf.launch.py
@@ -26,7 +26,8 @@ def _load_frames(path):
     with open(path, "r", encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
     # 顶层每个 key 是一组变换；跳过非 dict 的
-    return [v for v in cfg.values() if isinstance(v, dict) and "parent" in v]
+    return [v for v in cfg.values()
+            if isinstance(v, dict) and "parent" in v and not v.get("dynamic")]
 
 
 def generate_launch_description():
