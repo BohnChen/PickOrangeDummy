@@ -230,3 +230,12 @@ Bridge.call("sonar_info")                      # avoid=1 enter=.. exit=.. steer=
 > `≤82°` = 右侧、`≥98°` = 左侧。
 
 
+---
+
+## 10. 启动模式与启动成功判据（2026-12-02 新增）
+
+底盘固件使用 **Immediate** 启动模式（`wait_linux_boot=no`）：loader 上电约 1 秒直接启动
+sketch，**不播放 108 颗 LED 点阵的开机动画**（动画只在 Wait-for-Linux / Wait-for-App 模式出现）。
+
+- 为什么这样选、两种模式的完整区别：见 **`docs/chassis_startup_modes.md`**
+- 没有点阵动画 ≠ 故障；判断启动成功看：`1209:ca01` 枚举 + router 连 `ttySTM0` + RPC `PONG`
