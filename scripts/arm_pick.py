@@ -623,7 +623,15 @@ def main():
                     help="直接指定 base_link 下的果实坐标（跳过视觉检测，用于锥罩遮挡时）")
     ap.add_argument("--aim-offset", nargs=3, type=float, default=None,
                     help="手动覆盖补偿向量 [dx, dy, dz] (m)")
+    ap.add_argument("--elev", type=float, default=None, help="进刀仰角(度)，默认 20")
+    ap.add_argument("--j5-max", dest="j5_max", type=float, default=None, help="J5 安全限位(度)，默认 80")
     args = ap.parse_args()
+
+    global ELEV_DEG, J5_MAX
+    if args.elev is not None:
+        ELEV_DEG = args.elev
+    if args.j5_max is not None:
+        J5_MAX = args.j5_max
 
     if args.rest:
         fruit = {"pixel": (0, 0), "depth": 0.0, "p_base": np.array([0.0, 0.0, 0.0]), "radius": 0.0}
