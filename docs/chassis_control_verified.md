@@ -252,3 +252,20 @@ sketch，**不播放 108 颗 LED 点阵的开机动画**（动画只在 Wait-for
 
 - 为什么这样选、两种模式的完整区别：见 **`docs/chassis_startup_modes.md`**
 - 没有点阵动画 ≠ 故障；判断启动成功看：`1209:ca01` 枚举 + router 连 `ttySTM0` + RPC `PONG`
+
+---
+
+## 11. 恢复后外围验收（2026-12-03）
+
+2026-12-02 双脑事故（Linux EDL 重刷 + STM32 loader 重写）恢复后的整车外围验收，**全部通过**：
+
+| 项目 | 方法 | 结果 |
+|---|---|---|
+| 三路 PWM（D3/D5/D6） | RPC `drive 20 0` / `drive 20 40` 各 2.5s（车轮架空） | ✅ 直行、右转、停车全部正常；运行中遥测 `out=20/0`、`out=20/40`，停车后 `out=0/0` |
+| 舵机（D9） | `sonar_park` 依次 0/45/90/135/180° | ✅ 机械行程正常 |
+| HC-SR04（D10/D11） | 各角度 `sonar_read` | ✅ 全部 valid，读数随角度合理变化 |
+| RPC 链路 | `ping` | ✅ PONG |
+
+> 轮速反馈四线仍未接入（电平未确认，见 §9.1 决定）。
+
+诊断工具：`scripts/rpc.py`（msgpack RPC 客户端，`sudo python3 scripts/rpc.py <method> [args]`）。
