@@ -174,3 +174,18 @@ ros2 launch dummyarm_moveit_config real_moveit.launch.py
 2. **J5 存在装配预应力**：末端执行器装配状态下 J5 被轻微压弯（当时读数 `J5 = 8.36°`），
    未触及 `±95°` 限位红线。断电重启后 J5 回到 `0.00°`，说明是弹性变形而非永久弯曲。
    后续动作前仍应确认 J5 无卡滞、无异常电流噪声；若压弯加剧，应拆检末端执行器与 J5 输出轴的同心度。
+
+---
+
+## 2026-12-03 更新：机械臂改 USB-C 直连（已验证）
+
+- 连接方式改为 **板子 USB-C ↔ 机械臂 USB-C**（A 口不够用）。
+- **前提：板子的 Type-C 控制器（ucsi_ccg）必须在系统起来后重载一次**才能进入主机模式。
+  出厂镜像直接开机时 `ucsi_ccg` 会报 `PPM init failed`，C 口既不能做设备也不能做主机。
+  已配置 `typec-fix.service`（开机自动 `modprobe -r ucsi_ccg; modprobe ucsi_ccg`）。
+- 重载后枚举为 `ttyACM1`，稳定路径：
+  `/dev/serial/by-id/usb-Robot_Embedded_Framework_REF_1.0_CDC_Interface_365D357B3334-if00`
+- **只读验证通过**（`#GETJPOS`，未使能、未运动）：
+  `ok 1.60 -72.20 179.93 -0.28 -6.97 -3.29` → REST 位，J3≈180°（安全）。
+- 若重载后仍不枚举：确认线是数据线（非充电线），并检查 `lsusb` 是否有
+  `1209:0d32 ODrive` 设备。
