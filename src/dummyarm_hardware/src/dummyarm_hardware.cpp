@@ -7,6 +7,8 @@
 #include <cmath>
 #include <array>
 #include <optional>
+#include <chrono>
+#include <cerrno>
 #include <sys/select.h>
 #include <sys/ioctl.h>
 
@@ -66,8 +68,14 @@ void SerialPort::close()
 bool SerialPort::write(const std::string & s) const
 {
   if (fd_ < 0) { return false; }
-  size_t n = ::write(fd_, s.data(), s.size());
-  return n == s.size();
+  ssize_t n = ::write(fd_, s.data(), s.size());
+  if (n == static_cast<ssize_t>(s.size())) { return true; }
+  // EAGAIN：设备端暂时不消费（回包积压时会短暂出现）。等待 2ms 重试一次。
+  if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+    usleep(2000);
+    n = ::write(fd_, s.data(), s.size());
+  }
+  return n == static_cast<ssize_t>(s.size());
 }
 
 bool SerialPort::readLine(std::string & line, int timeout_ms) const
@@ -235,48 +243,57 @@ bool DummyArmHardware::query_positions(double period_s)
     return true; // 偶发写入失败平滑容错
   }
 
+  // 2026-12-03 修复（真机复现「第一次能跑、之后写串口 EAGAIN」）：
+  // 固件对每条 `>` 指令都会回 "%d" + "ok"。原实现每周期只解析一条 "ok ..."
+  // 就 return，`>` 的回复不断积压，最终撑满 REF USB-CDC 的 TX 缓冲，
+  // 设备端停止消费 → 主机写 EAGAIN（机械臂保持使能、但所有指令无效）。
+  // 修复：每周期**有界读空全部回复**，保留最后一条有效位置。
   std::string line;
-  // 2026-11-01 修正：原超时 2ms 太短。
-  //   115200 下一条 "ok 0.00 -73.00 180.00 -0.00 0.00 0.00\n" 约 38 字符 ≈ 3.3ms，
-  //   2ms 必然读不全；读不全 → 回包堆积在固件 CDC 发送缓冲 → 固件阻塞写 → 串口彻底哑死
-  //   （表现为 /joint_states 永远是 0，且必须断电重启才能恢复）。
-  // 改成: 每次 12ms、最多 3 次尝试（正常一次就返回），失败不再 break 而是 continue。
-  for (int attempt = 0; attempt < 3; ++attempt) {
-    if (!serial_.readLine(line, 12)) {
-      continue;
-    }
-    // 过滤可能漏掉的孤立 "ok" 或空行
-    if (line == "ok" || line.empty()) {
-      continue;
+  float v[6] = {0, 0, 0, 0, 0, 0};
+  bool have = false;
+  auto t_start = std::chrono::steady_clock::now();
+
+  for (int n = 0; n < 256; ++n) {
+    // 第一行需要等回包传输（~3.3ms @115200），后续行通常已在缓冲里
+    if (!serial_.readLine(line, (n == 0) ? 12 : 3)) {
+      break;  // 缓冲已空
     }
     if (line.rfind("ok ", 0) == 0) {
-      float v[6];
+      float t[6];
       if (std::sscanf(line.c_str(), "ok %f %f %f %f %f %f",
-                      &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6) {
-        last_vel_.resize(joints_.size());
-        for (size_t i = 0; i < joints_.size(); ++i) {
-          double q_model_deg = map_fw_to_model(v[i], i);
-          double q_model = deg2rad(q_model_deg);
-          double prev = joints_[i].measured_position_;
-          if (period_s > 1e-9 && prev_set_) {
-            double delta = q_model - prev;
-            // 传感器微步底噪滤波：变化小于 0.03° (~0.0005 rad) 认定为真正静止，速度干净归零
-            if (std::abs(delta) < 0.0005) {
-              joints_[i].measured_velocity_ = 0.0;
-            } else {
-              joints_[i].measured_velocity_ = delta / period_s;
-            }
-          }
-          joints_[i].measured_position_ = q_model;
-        }
-        prev_set_ = true;
-        return true;
+                      &t[0], &t[1], &t[2], &t[3], &t[4], &t[5]) == 6) {
+        for (int i = 0; i < 6; ++i) { v[i] = t[i]; }
+        have = true;
       }
+    }
+    // 排空时间上限（防止异常设备持续灌数据拖垮控制周期）
+    if (std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now() - t_start).count() > 20) {
+      break;
     }
   }
 
-  // 三次都没拿到完整行：清掉残留的半截数据，避免下次把旧字节拼进新回包
-  serial_.clearRx();
+  if (!have) {
+    return true; // 本周期没拿到有效位置，保持上一周期状态
+  }
+
+  last_vel_.resize(joints_.size());
+  for (size_t i = 0; i < joints_.size(); ++i) {
+    double q_model_deg = map_fw_to_model(v[i], i);
+    double q_model = deg2rad(q_model_deg);
+    double prev = joints_[i].measured_position_;
+    if (period_s > 1e-9 && prev_set_) {
+      double delta = q_model - prev;
+      // 传感器微步底噪滤波：变化小于 0.03° (~0.0005 rad) 认定为真正静止，速度干净归零
+      if (std::abs(delta) < 0.0005) {
+        joints_[i].measured_velocity_ = 0.0;
+      } else {
+        joints_[i].measured_velocity_ = delta / period_s;
+      }
+    }
+    joints_[i].measured_position_ = q_model;
+  }
+  prev_set_ = true;
   return true;
 }
 
