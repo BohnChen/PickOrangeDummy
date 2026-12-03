@@ -208,3 +208,35 @@ ros2 launch dummyarm_moveit_config real_moveit.launch.py
    `safe_park_and_exit.sh` 的串口直驱分支（发的 `>` 指令）**需要以后再验证**，
    在那之前收工用 `!RESET` + `!DISABLE`。
 3. 使能/失能过程中 J3 保持在 90°~180°（远离 <35° 红线）。
+
+## 2026-12-03 真机 MoveIt 验证（EDL 重刷后迁移）
+
+**启动**：
+
+```bash
+cd ~/01_MyProject/PickOrangeDummy
+source /opt/ros/jazzy/setup.bash && source install/setup.bash
+ros2 launch dummyarm_moveit_config real_moveit.launch.py
+```
+
+- 串口自动锁定 `/dev/serial/by-id/*REF*`（本次为 `...REF_1.0_CDC_Interface_365D357B3334-if00`）
+- 控制器激活时硬件层自动 `!START` 使能（`on_activate`），启动即闭环锁轴
+- `joint_trajectory_controller` + `joint_state_broadcaster` 均 active
+- **`/joint_states` 全零 = REST**：驱动内映射 J2 `+73°`、J3 `-180°`、J5 取反，
+  模型零位恰好是物理 REST 位（固件角 `[0,-73,180,0,0,0]`）
+
+**动作验证（2026-12-03）**：
+
+| 测试 | 命令 | 结果 |
+|---|---|---|
+| J1 微动 | JTC action：`[0.05,0,0,0,0,0]` / 3s | ✅ SUCCEEDED，反馈 0.0499 rad |
+| 回 REST | JTC action：全零 / 3s | ✅ SUCCEEDED，反馈全零 |
+
+**收尾**：
+
+- `kill -SIGINT/-TERM <launch pid>` → 正常情况下硬件 `on_deactivate` 自动 `!STOP` + `!DISABLE`
+- 若进程被强杀（`kill -9`），补跑 `python3 scripts/disable.py` 确保失能
+- 实测失能后姿态保持 REST：`ok 0.00 -72.99 180.00 0.00 0.00 0.00`
+
+**注意**：`real_moveit.launch.py` 不含 `dummyarm_bridge` 管理节点（无 `/dummyarm_system/*`
+服务）；使能由 ros2_control 控制器激活自动完成，无需手动调用。
