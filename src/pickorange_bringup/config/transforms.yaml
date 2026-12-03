@@ -59,16 +59,13 @@ astra:
 d435i:
   parent: base_footprint
   child: d435i_link
-  xyz: [0.8254, -0.0724, 0.3334]
-  rpy: [-0.0335, -0.1845, 1.9579]
+  xyz: [0.7511, -0.0044, 0.3504]
+  rpy: [-0.0328, -0.0126, 1.7711]
   accuracy: CALIBRATED
   note: >
-    2026-11-01 用 40mm ArUco（DICT_4X4_50 id0）+ PnP 做 6 点 SVD 标定。
-    拟合残差 平均 17.6mm；**留出点验证误差 7.6mm**（未参与拟合的新位姿）。
-    yaw=112.2°。
-    标定脚本 scripts/calib_eye_to_hand.py；标记 docs/calib/aruco_40mm.pdf。
-  optical_frame: camera_color_optical_frame
-
+    2026-12-03 重标（16 点黄标联合求解，含标记偏移 9.4cm；12 个有效点，
+    残差 1.7~13.7mm）。旧值（2026-11-01 ArUco）X 差 7.4cm / Y 差 6.8cm /
+    yaw 差 11°，为抓取误差大的根源。
 # --- 里程计（动态，2026-12-01 起由 chassis_node 发布）---
 # 之前是无编码器时代的单位变换占位；现在 chassis_node 用轮速里程计
 # 发布真实的 odom -> base_footprint（TF + /odom 话题）。
