@@ -240,3 +240,18 @@ ros2 launch dummyarm_moveit_config real_moveit.launch.py
 
 **注意**：`real_moveit.launch.py` 不含 `dummyarm_bridge` 管理节点（无 `/dummyarm_system/*`
 服务）；使能由 ros2_control 控制器激活自动完成，无需手动调用。
+
+## 机械臂操作红线（2026-12-03 起，适用于所有操作——不限于固定脚本）
+
+1. **ros2_control 运行时，禁止从任何外部进程打开机械臂串口**（包括只读查询）。
+   查关节角一律用 ROS `/joint_states`；确需外部访问前必须先停栈。
+2. 任何打开串口的程序必须：`O_NONBLOCK` + 清除 `HUPCL` + DTR 保持低电平；退出时保持低电平再关闭。
+3. **固件对每条 `>` 指令回 2 行（`%d` + `ok`）**：必须持续**有界读空**全部回复，
+   否则 CDC TX 缓冲被撑满 → 设备停止消费 → 主机写 EAGAIN → 串口"堵死"（机械臂保持使能但指令无效）。
+4. 回复读取/清空必须**双上限**（行数 + 时间），严禁无界 `while`。
+5. 停止运动用「按实测角就地悬停」，**不要用 `!STOP`**（会置 `isEnabled=false` 并清 FIFO，
+   状态机进入异常，表现为"Ctrl+C 后再启动无响应"）。失能统一走 `!DISABLE`（仅收工时）。
+6. 串口设备一律用 `/dev/serial/by-id/*REF*`，禁止硬编码 `ttyACM0/1/2`（设备号会漂移）。
+7. 固件堵死（EAGAIN）只能通过**给驱动板断电重启**恢复；重启后由 ros2_control 的
+   `on_activate` 自动 `!START`。
+8. 动作前确认：REST 位、周围无人、J3 ≥ 35°（红线）、速度/限位由 MoveIt/驱动校验。
