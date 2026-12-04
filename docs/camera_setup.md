@@ -113,3 +113,28 @@ ros2 topic hz /d435i/d435i/aligned_depth_to_color/image_raw
 
 > 注意：Astra 与 RealSense 同时启动时，RealSense 必须带命名空间（`d435i`），
 > 否则两者会撞在 `/camera`。
+
+---
+
+## 4. 已知问题：librealsense ROS 驱动帧率异常（2026-12-04）
+
+- **现象**：`ros-jazzy-realsense2-camera`（v4.59.1 / libRS 2.59.1）帧率暴跌——
+  彩色/深度 0.2~3 fps（开 `align_depth` 时更差），偶发 `uvcvideo ... Non-zero status (-71)`；
+  重启驱动/相机后时好时坏，不可用。
+- **根因**：libRS 的 V4L2 后端读不了 UVC metadata 节点：
+  `ERROR ... (backend-v4l2.cpp) Metadata node for uvc device: id- /dev/videoX`。
+  同样的硬件用 `v4l2-ctl` 直采完全正常。
+- **实测**：`v4l2-ctl` 彩色 + 深度双流同时 **~29 fps**（640x480）。
+- **绕过方案**：`scripts/v4l2_pick_test.py`——v4l2-ctl 管道直采 + HSV 检测 + 深度投影 + IK 规划。
+
+### v4l2 直采要点
+
+- 彩色节点：`/dev/video1`（YUYV 640x480）
+- 深度节点：`/dev/video0`（Z16 640x480，单位 mm）
+- ⚠️ **USB 重新枚举后视频节点号会变**，务必用 `v4l2-ctl --list-devices` 确认
+- 用法：`python3 scripts/v4l2_pick_test.py`（规划）/ `--go`（执行）
+- 内参（2026-12-04 读取）：
+  彩色 fx/fy=606.37/606.46, cx/cy=321.47/238.46；
+  深度 fx/fy=388.46, cx/cy=323.07/240.68；
+  深度→彩色外参平移 ≈ [0.01467, 0.00003, 0.00047] m
+
