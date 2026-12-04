@@ -49,35 +49,85 @@ def astra_frame(pa, left_shape):
     return cv2.cvtColor(fa.reshape(H, W, 2), cv2.COLOR_YUV2BGR_YUYV)
 
 
+def colorize_depth(d, max_m=1.2):
+    """16UC1 深度图（mm）→ JET 伪彩色（bgr8）。"""
+    dm = d.astype(np.float32) / 1000.0
+    d8 = (np.clip(dm / max_m, 0, 1) * 255).astype(np.uint8)
+    d8[dm <= 0] = 0
+    return cv2.applyColorMap(d8, cv2.COLORMAP_JET)
+
+
 def main_ros():
+    """2x2 布局：D435i RGB(+识别) | D435i 深度 / Astra RGB | Astra 深度"""
     import rclpy
     from sensor_msgs.msg import Image
     from cv_bridge import CvBridge
-    astra = find_uvc_color({("2bc5", "060f"), ("2bc5", "050f")})
-    print("astra:", astra)
-    pa = start(astra, "pixelformat=YUYV") if astra else None
-    time.sleep(0.8)
-    for _ in range(6):
-        if pa:
-            read_frame(pa)
     bridge = CvBridge()
-    latest = {"img": None}
+    frames = {"d_rgb": None, "d_depth": None, "a_rgb": None, "a_depth": None}
+    use_v4l2_astra = "--astra-v4l2" in sys.argv
+
     rclpy.init()
     node = rclpy.create_node("camera_wall_ros")
     node.create_subscription(Image, "/dummyarm/vision_debug_image",
-                             lambda m: latest.__setitem__("img", bridge.imgmsg_to_cv2(m, "bgr8")),
-                             10)
-    print("ROS 模式：订阅 /dummyarm/vision_debug_image，q 退出")
+                             lambda m: frames.__setitem__("d_rgb", bridge.imgmsg_to_cv2(m, "bgr8")), 10)
+    node.create_subscription(Image, "/dummyarm/depth_vis",
+                             lambda m: frames.__setitem__("d_depth", bridge.imgmsg_to_cv2(m, "bgr8")), 10)
+    if not use_v4l2_astra:
+        node.create_subscription(Image, "/camera/color/image_raw",
+                                 lambda m: frames.__setitem__("a_rgb", bridge.imgmsg_to_cv2(m, "bgr8")), 10)
+        node.create_subscription(Image, "/camera/depth/image_raw",
+                                 lambda m: frames.__setitem__("a_depth", colorize_depth(bridge.imgmsg_to_cv2(m, "16UC1"))), 10)
+
+    pa = None
+    last_astra_ros = 0.0
+    astra_timer = {"t": time.time()}
+    if use_v4l2_astra:
+        astra = find_uvc_color({("2bc5", "060f"), ("2bc5", "050f")})
+        print("astra(v4l2):", astra)
+        if astra:
+            pa = start(astra, "pixelformat=YUYV")
+            time.sleep(0.8)
+            for _ in range(6):
+                read_frame(pa)
+    else:
+        print("Astra 走 ROS 驱动（/camera/...）；无数据将自动回退 v4l2")
+    print("2x2 模式：q 退出")
+
+    blank = np.zeros((480, 640, 3), np.uint8)
     try:
         while True:
-            rclpy.spin_once(node, timeout_sec=0.03)
-            left = latest["img"]
-            if left is None:
-                left = np.zeros((480, 640, 3), np.uint8)
-            left = cv2.resize(left, (640, 480))
-            right = cv2.resize(astra_frame(pa, (480, 640, 3)), (640, 480))
-            canvas = np.hstack([left, right])
-            cv2.imshow("demo cameras (D435i+detect | Astra)  q=quit", canvas)
+            rclpy.spin_once(node, timeout_sec=0.02)
+            if not use_v4l2_astra and frames["a_rgb"] is None:
+                # ROS 驱动 5 秒没有画面 → 回退 v4l2 采 Astra 彩色
+                if time.time() - astra_timer["t"] > 5.0 and pa is None:
+                    astra = find_uvc_color({("2bc5", "060f"), ("2bc5", "050f")})
+                    print("Astra ROS 无数据，回退 v4l2:", astra)
+                    if astra:
+                        try:
+                            pa = start(astra, "pixelformat=YUYV")
+                        except Exception:
+                            pa = None
+            if pa is not None:
+                try:
+                    frames["a_rgb"] = cv2.cvtColor(read_frame(pa).reshape(H, W, 2), cv2.COLOR_YUV2BGR_YUYV)
+                except Exception:
+                    pass
+            def tile(key):
+                img = frames[key]
+                if img is None:
+                    return blank.copy()
+                img = cv2.resize(img, (640, 480))
+                if img.ndim == 2:
+                    img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+                return img
+            top = np.hstack([tile("d_rgb"), tile("d_depth")])
+            bot = np.hstack([tile("a_rgb"), tile("a_depth")])
+            canvas = np.vstack([top, bot])
+            cv2.putText(canvas, "D435i RGB+detect", (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+            cv2.putText(canvas, "D435i depth", (648, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+            cv2.putText(canvas, "Astra RGB", (8, 502), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+            cv2.putText(canvas, "Astra depth", (648, 502), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+            cv2.imshow("demo cameras 2x2  (q=quit)", canvas)
             if cv2.waitKey(1) & 0xFF in (27, ord("q")):
                 break
     except KeyboardInterrupt:

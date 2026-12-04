@@ -48,7 +48,14 @@ DISPLAY=:1024 ./scripts/start_visual.sh
 会启动三个窗口（tmux `visual` 会话）：
 1. **demo**（`--ros` 模式，发布 `/joint_states`）
 2. **RViz**：机械臂模型实时跟随（`config/demo.rviz`）
-3. **双相机画面**：左 D435i（叠加柑橘识别框 + base_link 坐标）| 右 Astra
+3. **双相机画面（2×2）**：
+   - 左上 D435i RGB（叠加柑橘识别框 + base_link 坐标）
+   - 右上 D435i 深度（JET 伪彩色，0~1.2m）
+   - 左下 Astra RGB
+   - 右下 Astra 深度（JET 伪彩色）
+
+> 2×2 需要 Astra 的 Orbbec ROS 驱动（`start_visual.sh` 已自动启动，提供 `/camera/color/image_raw` + `/camera/depth/image_raw`）。
+> D435i 两格由 demo（`--ros`）发布；demo 未运行时这两格为空。
 
 > RViz 需要 `robot_state_publisher` + `/joint_states`；demo 的 `--ros` 已内置镜像发布。
 > 相机画面是 v4l2 直采（不依赖 librealsense / ROS 相机驱动）。

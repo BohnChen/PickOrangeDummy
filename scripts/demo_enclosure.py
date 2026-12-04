@@ -50,6 +50,7 @@ stop_flag = False
 ROS_MODE = "--ros" in sys.argv
 ROS_FW = [None]
 ROS_IMG = [None]
+ROS_DEPTH = [None]
 JOINT_NAMES = ["Joint1", "Joint2", "Joint3", "Joint4", "Joint5", "Joint6"]
 
 
@@ -64,6 +65,7 @@ def ros_publisher_thread():
     from sensor_msgs.msg import Image
     bridge = CvBridge()
     img_pub = node.create_publisher(Image, "/dummyarm/vision_debug_image", 10)
+    depth_pub = node.create_publisher(Image, "/dummyarm/depth_vis", 10)
     node.get_logger().info("demo joint mirror up")
     while not stop_flag:
         fw = ROS_FW[0]
@@ -79,6 +81,14 @@ def ros_publisher_thread():
                 imsg = bridge.cv2_to_imgmsg(img, "bgr8")
                 imsg.header.stamp = node.get_clock().now().to_msg()
                 img_pub.publish(imsg)
+            except Exception:
+                pass
+        dv = ROS_DEPTH[0]
+        if dv is not None:
+            try:
+                dmsg = bridge.cv2_to_imgmsg(dv, "bgr8")
+                dmsg.header.stamp = node.get_clock().now().to_msg()
+                depth_pub.publish(dmsg)
             except Exception:
                 pass
         time.sleep(0.05)
@@ -242,7 +252,17 @@ def main():
     td = threading.Thread(target=reader, args=(pd, "depth"), daemon=True)
     tc.start(); td.start()
 
-    ser = cal.agx.RefSerial(SERIAL)
+    ser = None
+    for k in range(30):
+        try:
+            ser = cal.agx.RefSerial(SERIAL)
+            break
+        except Exception:
+            log("等待机械臂串口... (%d/30)" % (k + 1))
+            time.sleep(2.0)
+    if ser is None:
+        log("机械臂未连接（检查驱动板电源 / USB-C 数据线）")
+        return 1
     ap.J5_MAX = 110.0
     if ROS_MODE:
         threading.Thread(target=ros_publisher_thread, daemon=True).start()
@@ -260,6 +280,10 @@ def main():
             depth_m = d.view(np.uint16).reshape(H, W).astype(np.float32) / 1000.0
             got = detect(bgr)
             if ROS_MODE:
+                dvis = np.clip(depth_m / 1.2, 0, 1)
+                d8 = (dvis * 255).astype(np.uint8)
+                d8[depth_m <= 0] = 0
+                ROS_DEPTH[0] = cv2.applyColorMap(d8, cv2.COLORMAP_JET)
                 dbg = bgr.copy()
                 if got is not None:
                     u0, v0, r0, _ = got
