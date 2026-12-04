@@ -49,6 +49,36 @@ def start(dev, extra):
                             stdout=subprocess.PIPE, bufsize=0)
 
 
+def find_rs_nodes():
+    """自动找出 RealSense（8086:0b3a）的彩色/深度 video 节点。
+
+    USB 重新枚举后节点号会变，靠 USB VID/PID + 像素格式识别，避免写死。
+    """
+    import glob
+    depth_node = color_node = None
+    for usbdev in glob.glob("/sys/bus/usb/devices/*"):
+        try:
+            vid = open(usbdev + "/idVendor").read().strip()
+            pid = open(usbdev + "/idProduct").read().strip()
+        except OSError:
+            continue
+        if vid != "8086" or pid != "0b3a":
+            continue
+        print("RealSense USB:", usbdev)
+        for node in sorted(glob.glob(usbdev + ":*/video4linux/video[0-9]")):
+            dev = "/dev/" + node.rsplit("/", 1)[-1]
+            try:
+                out = subprocess.run(["v4l2-ctl", "-d", dev, "--list-formats"],
+                                     capture_output=True, text=True, timeout=3).stdout
+            except Exception:
+                continue
+            if "'Z16 '" in out:
+                depth_node = dev
+            elif "'YUYV'" in out:
+                color_node = dev
+    return color_node, depth_node
+
+
 def read_frame(p):
     buf = b""
     while len(buf) < N:
@@ -87,20 +117,56 @@ def depth_point(u, v, depth_m):
         ui, vi = int(round(ud)), int(round(vd))
         if not (3 <= ui < W - 3 and 3 <= vi < H - 3):
             return None
-        roi = depth_m[vi - 2:vi + 3, ui - 2:ui + 3]
-        roi = roi[roi > 0]
-        if roi.size < 5:
+        z_d = None
+        for win in (2, 4, 8):
+            roi = depth_m[max(0, vi - win):vi + win + 1, max(0, ui - win):ui + win + 1]
+            roi = roi[roi > 0]
+            if roi.size >= 5:
+                z_d = float(np.median(roi))
+                break
+        if z_d is None:
             return None
-        z_d = float(np.median(roi))
         pd = np.array([(ud - cx_d) / fx_d * z_d, (vd - cy_d) / fy_d * z_d, z_d])
         pc = R_dc @ pd + t_dc
         zc = pc[2]
     return R_dc @ pd + t_dc
 
 
+def plan_approach(pf, cur, standoff):
+    """搜索最佳进刀方向：径向 + 多个侧向方位，选关节动作最小的合法解。
+
+    近距离目标（<0.32m）径向接近会把腕部压到臂座附近（J3 到 180 极限），
+    侧向进刀能让腕部留在外侧。
+    """
+    d0 = pf / np.linalg.norm(pf)
+    best = None
+    for deg in (0.0, 40.0, -40.0, 55.0, -55.0, 70.0, -70.0, 90.0, -90.0):
+        c, s = np.cos(np.radians(deg)), np.sin(np.radians(deg))
+        Rz = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+        axis = Rz @ d0
+        axis = axis / np.linalg.norm(axis)
+        flange = pf - standoff * axis
+        pose, err, ae = ap.check_pose(flange, seed=model_from_fw(cur), aim_at=pf)
+        if pose is None:
+            continue
+        fw = np.array(pose[1])
+        dq = float(np.max(np.abs(fw - np.array(cur))))
+        if best is None or dq < best[0]:
+            best = (dq, fw, axis, flange, deg, ae)
+        if ae <= 8.0:
+            # 第一个轴线合格的解直接用（避免 9 个方向全跑一遍，规划从 ~80s 降到 ~10s）
+            break
+    return best
+
+
 def main():
-    pc = start("/dev/video1", "pixelformat=YUYV")
-    pd = start("/dev/video0", "pixelformat=Z16 ")
+    color_node, depth_node = find_rs_nodes()
+    print("color:", color_node, " depth:", depth_node)
+    if not color_node or not depth_node:
+        print("!! 找不到 RealSense 节点（USB 未枚举或格式未识别）")
+        return 1
+    pc = start(color_node, "pixelformat=YUYV")
+    pd = start(depth_node, "pixelformat=Z16 ")
     time.sleep(0.8)
     try:
         # 丢弃前几帧（曝光/流稳定）
@@ -136,11 +202,13 @@ def main():
         cv2.circle(dbg, (int(u), int(v)), int(r), (0, 255, 0), 2)
         cv2.putText(dbg, "%.3f,%.3f,%.3f" % tuple(pf), (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
         cv2.imwrite("/tmp/v4l2_debug.jpg", dbg)
-        if not (0.10 < dist < 0.34):
-            print("!! 超出包络 (0.10~0.34m)，仅输出检测结果")
+        if not (0.15 < dist < 0.48):
+            print("!! 果实检测距离 %.3fm 超出范围 (0.15~0.48m)" % dist)
             return 1
-        axis = pf / dist
-        flange = pf - (MOUTH_STANDOFF + MOUTH_GAP) * axis
+        flange_r = float(np.linalg.norm(pf - (MOUTH_STANDOFF + MOUTH_GAP) * (pf / dist)))
+        if not (0.10 < flange_r < 0.33):
+            print("!! 法兰目标离座 %.3fm 超出包络 (0.10~0.33m)，请把果实挪到 0.33~0.40m" % flange_r)
+            return 1
         ap.J5_MAX = 110.0
         port = "/dev/serial/by-id/usb-Robot_Embedded_Framework_REF_1.0_CDC_Interface_365D357B3334-if00"
         ser = cal.agx.RefSerial(port)
@@ -150,11 +218,12 @@ def main():
             if cur: break
             time.sleep(0.3)
         print("当前 fw:", [round(x, 1) for x in cur] if cur else None)
-        pose, err, ae = ap.check_pose(flange, seed=model_from_fw(cur), aim_at=pf)
-        if pose is None:
-            print("!! IK 失败:", err)
+        best = plan_approach(pf, cur, MOUTH_STANDOFF + MOUTH_GAP)
+        if best is None:
+            print("!! 所有进刀方向都无法解 IK")
             ser.close(); return 1
-        fw = np.array(pose[1])
+        dq, fw, axis, flange, deg, ae = best
+        print("进刀方位偏移: %+.0f°（0=径向，负=向右绕）" % deg)
         print("罩口目标: %s  (法兰: %s)" % (np.round(pf - MOUTH_GAP * axis, 3), np.round(flange, 3)))
         print("解算 fw:", [round(x, 1) for x in fw], " aim=%.1f°" % ae)
         print("关节变化:", [round(x, 1) for x in (fw - np.array(cur))])
