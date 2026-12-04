@@ -119,6 +119,8 @@ def ensure_move(ser, fw, speed=15.0, timeout=45.0, park=False):
         cur = read_joints(ser)
         if cur is None:
             continue
+        fw = np.asarray(fw, dtype=float).copy()
+        fw[5] = cur[5]      # 永远保留刚读到的刀片角度，避免 J6 参考漂移触发锁
         try:
             arm_safety.check_all(fk_full(model_from_fw(cur)), fk_full(model_from_fw(fw)), park=park)
         except Exception as e:
@@ -321,7 +323,11 @@ def main():
             if not (0.10 < flange_r < 0.33):
                 time.sleep(0.05); continue
             log("目标稳定: base=%s 离座%.3fm → 开始套果" % (np.round(pf, 3), np.linalg.norm(pf)))
-            ok = run_cycle(ser, pf, axis, args.dry)
+            try:
+                ok = run_cycle(ser, pf, axis, args.dry)
+            except Exception as e:
+                log("!! 本循环异常: %r" % e)
+                ok = False
             log("动作结束: %s" % ("成功" if ok else "失败/中止"))
             armed = False
             last_done_t = time.time()
