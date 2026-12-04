@@ -49,6 +49,7 @@ latest = {"color": None, "depth": None, "t": 0.0}
 stop_flag = False
 ROS_MODE = "--ros" in sys.argv
 ROS_FW = [None]
+ROS_IMG = [None]
 JOINT_NAMES = ["Joint1", "Joint2", "Joint3", "Joint4", "Joint5", "Joint6"]
 
 
@@ -59,6 +60,10 @@ def ros_publisher_thread():
     rclpy.init()
     node = rclpy.create_node("demo_joint_mirror")
     pub = node.create_publisher(JointState, "/joint_states", 10)
+    from cv_bridge import CvBridge
+    from sensor_msgs.msg import Image
+    bridge = CvBridge()
+    img_pub = node.create_publisher(Image, "/dummyarm/vision_debug_image", 10)
     node.get_logger().info("demo joint mirror up")
     while not stop_flag:
         fw = ROS_FW[0]
@@ -68,6 +73,14 @@ def ros_publisher_thread():
             msg.name = list(JOINT_NAMES)
             msg.position = list(model_from_fw(fw))
             pub.publish(msg)
+        img = ROS_IMG[0]
+        if img is not None:
+            try:
+                imsg = bridge.cv2_to_imgmsg(img, "bgr8")
+                imsg.header.stamp = node.get_clock().now().to_msg()
+                img_pub.publish(imsg)
+            except Exception:
+                pass
         time.sleep(0.05)
     node.destroy_node()
 
@@ -213,6 +226,7 @@ def main():
     global stop_flag
     apg = argparse.ArgumentParser()
     apg.add_argument("--dry", action="store_true")
+    apg.add_argument("--ros", action="store_true", help="发布 /joint_states 与 /dummyarm/vision_debug_image")
     args = apg.parse_args()
 
     color_node, depth_node = find_rs_nodes()
@@ -245,6 +259,12 @@ def main():
             bgr = cv2.cvtColor(c.reshape(H, W, 2), cv2.COLOR_YUV2BGR_YUYV)
             depth_m = d.view(np.uint16).reshape(H, W).astype(np.float32) / 1000.0
             got = detect(bgr)
+            if ROS_MODE:
+                dbg = bgr.copy()
+                if got is not None:
+                    u0, v0, r0, _ = got
+                    cv2.circle(dbg, (int(u0), int(v0)), int(r0), (0, 255, 0), 2)
+                ROS_IMG[0] = dbg
             if got is None:
                 buf.clear()
                 if not armed and time.time() - last_done_t > REARM_LOST_S:
@@ -258,6 +278,9 @@ def main():
             if p_cam is None:
                 buf.clear(); time.sleep(0.05); continue
             pf = T[:3, :3] @ p_cam + T[:3, 3]
+            if ROS_MODE and ROS_IMG[0] is not None and np.linalg.norm(pf) < 0.6:
+                cv2.putText(ROS_IMG[0], "base %.3f %.3f %.3f" % tuple(pf), (10, 24),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 0), 1)
             buf.append(pf)
             if len(buf) > STABLE_FRAMES:
                 buf.pop(0)

@@ -52,6 +52,10 @@ DISPLAY=:1024 ./scripts/start_visual.sh
 
 > RViz 需要 `robot_state_publisher` + `/joint_states`；demo 的 `--ros` 已内置镜像发布。
 > 相机画面是 v4l2 直采（不依赖 librealsense / ROS 相机驱动）。
+>
+> 注：RViz 里的机械臂模型用的是 **简化碰撞盒网格**（dummyarm_description 的 ATF 特殊 STL
+> 无法被 RViz 解析，改用 dummyarm_cad_description 的标准碰撞 STL，scale=0.01）。
+> 模型外形是方块近似，但尺寸/关节运动与实际一致。
 
 ---
 

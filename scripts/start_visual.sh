@@ -21,11 +21,11 @@ tmux kill-session -t demo 2>/dev/null || true
 # 1) demo + ROS 关节镜像
 tmux new-session -d -s visual -n demo "cd $ROOT && source /opt/ros/jazzy/setup.bash && source install/setup.bash && python3 -u scripts/demo_enclosure.py --ros 2>&1 | tee -a /tmp/demo.log"
 
-# 2) RViz：robot_state_publisher + RViz 配置
-tmux new-window -t visual -n rviz "bash -c 'cd $ROOT && source /opt/ros/jazzy/setup.bash && source install/setup.bash && export DISPLAY=$DISPLAY && xacro \$(ros2 pkg prefix dummyarm_description)/share/dummyarm_description/urdf/dummyarm.xacro > /tmp/demo_arm.urdf && ros2 run robot_state_publisher robot_state_publisher --ros-args -p robot_description:=\"\$(cat /tmp/demo_arm.urdf)\" & sleep 2 && rviz2 -d config/demo.rviz'"
+# 2) RViz：robot_state_publisher + RViz 配置（独立脚本，避免 tmux 引号/变量展开问题）
+tmux new-window -t visual -n rviz "bash -c 'cd $ROOT && export DISPLAY=$DISPLAY && ./scripts/start_rviz.sh'"
 
 # 3) 双相机实时画面（D435i + 柑橘识别 | Astra）
-tmux new-window -t visual -n cameras "bash -c 'cd $ROOT && source /opt/ros/jazzy/setup.bash && source install/setup.bash && export DISPLAY=$DISPLAY && python3 -u scripts/camera_wall.py'"
+tmux new-window -t visual -n cameras "bash -c 'cd $ROOT && source /opt/ros/jazzy/setup.bash && source install/setup.bash && export DISPLAY=$DISPLAY && python3 -u scripts/camera_wall.py --ros'"
 
 echo "✅ 演示模式已启动（tmux: visual）"
 echo "   DISPLAY=$DISPLAY"
