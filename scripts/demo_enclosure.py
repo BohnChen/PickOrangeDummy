@@ -1,7 +1,7 @@
 """套果 demo：视觉自动检测 → 接近套果 → J4 翻转倒果 → 退 5cm → 收臂。
 
 工作方式：
-- 持续用 v4l2 直采（彩色+深度），检测黄色果实
+- 持续用 v4l2 直采（彩色+深度），检测橙红色柑橘（HSV 阈值）
 - 目标稳定 N 帧 + 法兰可达 → 自动执行一套动作
 - 动作完成后退回 REST；等目标从视野消失 2 秒后重新待命（车开走）
 - 不控制底盘（遥控器手动），本脚本只管机械臂
@@ -48,6 +48,8 @@ DISCHARGE_POSE = _load_discharge_pose()
 latest = {"color": None, "depth": None, "t": 0.0}
 stop_flag = False
 ROS_MODE = "--ros" in sys.argv
+DEBUG = os.environ.get("DEMO_DEBUG") == "1"
+DBG_LAST = [0.0]
 ROS_FW = [None]
 ROS_IMG = [None]
 ROS_DEPTH = [None]
@@ -142,6 +144,12 @@ def ensure_move(ser, fw, speed=15.0, timeout=45.0, park=False):
 
 def log(msg):
     print("[%s] %s" % (time.strftime("%H:%M:%S"), msg), flush=True)
+
+
+def _dbg(msg):
+    """DEMO_DEBUG=1 时输出链路调试信息。"""
+    if DEBUG:
+        log("dbg: " + msg)
 
 
 def read_joints(ser):
@@ -281,6 +289,7 @@ def main():
             bgr = cv2.cvtColor(c.reshape(H, W, 2), cv2.COLOR_YUV2BGR_YUYV)
             depth_m = d.view(np.uint16).reshape(H, W).astype(np.float32) / 1000.0
             got = detect(bgr)
+            _dbg("检出=%s armed=%s buf=%d" % ("无" if got is None else "u=%.0f v=%.0f r=%.0f" % got[:3], armed, len(buf)))
             if ROS_MODE:
                 dvis = np.clip(depth_m / 1.2, 0, 1)
                 d8 = (dvis * 255).astype(np.uint8)
@@ -301,6 +310,7 @@ def main():
                 time.sleep(0.05); continue
             u, v, r, _ = got
             p_cam = depth_point(u, v, depth_m)
+            _dbg("深度=%s" % ("无效" if p_cam is None else "[%.3f %.3f %.3f]m" % tuple(p_cam)))
             if p_cam is None:
                 buf.clear(); time.sleep(0.05); continue
             pf = T[:3, :3] @ p_cam + T[:3, 3]
@@ -313,7 +323,9 @@ def main():
             if not armed or len(buf) < STABLE_FRAMES:
                 time.sleep(0.05); continue
             arr = np.array(buf)
-            if np.max(np.linalg.norm(arr - arr.mean(0), axis=1)) > STABLE_TOL_M:
+            spread = float(np.max(np.linalg.norm(arr - arr.mean(0), axis=1)))
+            if spread > STABLE_TOL_M:
+                _dbg("未稳定: spread=%.3fm buf=%d pf=[%.3f %.3f %.3f]" % (spread, len(buf), pf[0], pf[1], pf[2]))
                 time.sleep(0.05); continue
             pf = arr.mean(0)
             axis = pf / np.linalg.norm(pf)
@@ -321,6 +333,7 @@ def main():
             standoff = MOUTH_STANDOFF - ENCLOSE_BEYOND
             flange_r = float(np.linalg.norm(pf - standoff * axis))
             if not (0.10 < flange_r < 0.33):
+                _dbg("超可达窗口: |pf|=%.3f flange_r=%.3f buf=%d" % (np.linalg.norm(pf), flange_r, len(buf)))
                 time.sleep(0.05); continue
             log("目标稳定: base=%s 离座%.3fm → 开始套果" % (np.round(pf, 3), np.linalg.norm(pf)))
             try:

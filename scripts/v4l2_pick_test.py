@@ -2,7 +2,7 @@
 
 - 彩色: /dev/video1 YUYV 640x480@30
 - 深度: /dev/video0 Z16 640x480@30（mm）
-- 检测: HSV 黄色最大块 → 圆心像素
+- 检测: HSV 橙红色最大块 → 圆心像素
 - 深度: 用深度/彩色内参 + 深度→彩色外参迭代投影采样
 - 输出: base_link 果实坐标 → 罩口停果前 5cm 的法兰目标 → IK 规划
 
@@ -91,7 +91,9 @@ def read_frame(p):
 
 def detect(bgr):
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-    mask = cv2.inRange(hsv, (18, 70, 80), (38, 255, 255))
+    # 橙红色柑橘（2026-12-08 实测橘子采样: H≈14 S≈254 V≈207；
+    # 范围 H 8-20 / S 200-255 / V 150-255，可排除木色背景 S≈182 V≈103）
+    mask = cv2.inRange(hsv, (8, 200, 150), (20, 255, 255))
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
     cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -184,7 +186,7 @@ def main():
             if got:
                 break
         if not got:
-            print("!! 没检测到黄色目标")
+            print("!! 没检测到橙红色目标")
             cv2.imwrite("/tmp/v4l2_debug.jpg", bgr)
             return 1
         u, v, r, mask = got
